@@ -1,0 +1,20 @@
+## Case Study (Section 6.1): maxOf, Swap & main_character Loop
+bestie maxOf <: vibe a ~ vibe b :> -> vibe <<
+    clock :: a >= b :: <<
+        periodt a nfs
+    >> plot_twist <<
+        periodt b nfs
+    >>
+>>
+
+vibe x <~ 12 nfs
+vibe y <~ 25 nfs
+vibe m <~ maxOf <: x ~ y :> nfs
+spill :: m :: nfs
+
+x <=> y nfs
+spill :: x :: nfs
+
+main_character :: vibe i <~ 0 ~ i < 3 ~ i <~ i + 1 :: <<
+    spill :: i :: nfs
+>>

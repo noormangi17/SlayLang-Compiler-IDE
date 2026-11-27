@@ -1,0 +1,13 @@
+## Numeric Input & Addition (tea_time + to_vibe)
+spill :: "Enter first number:" :: nfs
+tea raw1 <~ tea_time <: :> nfs
+spill :: "Enter second number:" :: nfs
+tea raw2 <~ tea_time <: :> nfs
+
+vibe num1 <~ to_vibe <: raw1 :> nfs
+vibe num2 <~ to_vibe <: raw2 :> nfs
+vibe sum <~ num1 + num2 nfs
+decimal avg <~ sum / 2.0 nfs
+
+spill :: sum :: nfs
+spill :: avg :: nfs

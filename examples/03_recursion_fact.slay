@@ -1,0 +1,23 @@
+## Recursion (fact) & Short-Circuit era Loop
+bestie fact <: vibe n :> -> vibe <<
+    clock :: n <= 1 :: <<
+        periodt 1 nfs
+    >>
+    periodt n * fact <: n - 1 :> nfs
+>>
+
+vibe count <~ 5 nfs
+mood active <~ slay nfs
+era :: count > 0 && active :: <<
+    clock :: count == 2 :: <<
+        count <~ count - 1 nfs
+        keep_sliding nfs
+    >>
+    vibe f <~ fact <: count :> nfs
+    spill :: f :: nfs
+    count <~ count - 1 nfs
+    clock :: count == 0 :: <<
+        active <~ flop nfs
+        im_out nfs
+    >>
+>>

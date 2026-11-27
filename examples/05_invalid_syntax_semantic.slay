@@ -1,0 +1,10 @@
+## Invalid Syntax & Semantic Type Errors Showcase
+vibe a <~ 3 nfs
+vibe b <~ 5 nfs
+vibe c <~ 9 nfs
+
+mood chk <~ a < b < c nfs
+vibe age nfs
+age <~ "Faryal" nfs
+vibe z <~ a <=> b nfs
+spill :: age :: nfs

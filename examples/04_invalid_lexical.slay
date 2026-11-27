@@ -1,0 +1,6 @@
+## Invalid Lexical Icks (=, @, unterminated string, 3.)
+vibe score = 100 nfs
+vibe bonus @ 5 nfs
+decimal ratio <~ 3. nfs
+tea msg <~ "slay all day
+spill :: score :: nfs
