@@ -1,0 +1,5 @@
+## Extension E.2: Prompted tea_time Input & Multi-Item spill Output
+tea name <~ tea_time <: "Enter your name: " :> nfs
+vibe age <~ to_vibe <: tea_time <: "Enter your age: " :> :> nfs
+
+spill :: "Bestie " ~ name ~ " is " ~ age ~ " years old!" :: nfs

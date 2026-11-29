@@ -1,3 +1,57 @@
+package slaylang.ide;
+
+import slaylang.grammar.FirstFollowCalculator;
+import slaylang.grammar.LL1TableBuilder;
+import slaylang.grammar.NonTerminal;
+import slaylang.grammar.Production;
+import slaylang.grammar.SlayGrammar;
+import slaylang.interp.InputProvider;
+import slaylang.interp.OutputSink;
+import slaylang.interp.TacInterpreter;
+import slaylang.ir.Quadruple;
+import slaylang.lexer.Lexer;
+import slaylang.lexer.Token;
+import slaylang.lexer.TokenType;
+import slaylang.parser.LL1Parser;
+import slaylang.parser.ParseTraceStep;
+import slaylang.semantic.SymbolEntry;
+import slaylang.util.Diagnostic;
+import slaylang.util.DiagnosticCollector;
+
+import javax.swing.AbstractAction;
+import javax.swing.BorderFactory;
+import javax.swing.DefaultComboBoxModel;
+import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JFileChooser;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
+import javax.swing.JTabbedPane;
+import javax.swing.JTable;
+import javax.swing.JTextArea;
+import javax.swing.JTextPane;
+import javax.swing.KeyStroke;
+import javax.swing.ListSelectionModel;
+import javax.swing.SwingUtilities;
+import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.DefaultTableModel;
+import javax.swing.table.JTableHeader;
+import javax.swing.text.AbstractDocument;
+import javax.swing.text.AttributeSet;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.DocumentFilter;
+import javax.swing.text.Element;
+import javax.swing.text.SimpleAttributeSet;
+import javax.swing.text.StyleConstants;
+import javax.swing.text.StyledDocument;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -15,50 +69,26 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.swing.AbstractAction;
-import javax.swing.BorderFactory;
-import javax.swing.DefaultComboBoxModel;
-import javax.swing.JButton;
-import javax.swing.JComboBox;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
-import javax.swing.JScrollPane;
-import javax.swing.JSplitPane;
-import javax.swing.JTabbedPane;
-import javax.swing.JTable;
-import javax.swing.JTextArea;
-import javax.swing.JTextPane;
-import javax.swing.KeyStroke;
-import javax.swing.ListSelectionModel;
-import javax.swing.SwingUtilities;
-import javax.swing.border.EmptyBorder;
-import javax.swing.event.DocumentEvent;
-import javax.swing.event.DocumentListener;
-import javax.swing.table.DefaultTableCellRenderer;
-import javax.swing.table.DefaultTableModel;
-import javax.swing.table.JTableHeader;
-import javax.swing.text.AbstractDocument;
-import javax.swing.text.AttributeSet;
-import javax.swing.text.BadLocationException;
-import javax.swing.text.DocumentFilter;
-import javax.swing.text.Element;
-import javax.swing.text.SimpleAttributeSet;
-import javax.swing.text.StyleConstants;
-import javax.swing.text.StyledDocument;
+import java.util.stream.Collectors;
 
 /**
- * Modern Dark-Themed Swing IDE GUI for the SlayLang Compiler.
- * Features live syntax highlighting for datatypes/delimiters/keywords/literals/comments,
- * a two-row responsive toolbar with Compile & Run + phase buttons,
- * a line-numbered editor, 5 built-in report presets, 4 phase tabs,
- * and a dual bottom console (Diagnostics & Recovery + Live Output Console).
+ * Dark-themed SlayLang Compiler IDE matching the original SlayLang Compiler IDE layout:
+ * - Two-row toolbar (Preset selector, Compile &amp; Run, Run All Phases, Open/Save/Clear, 4 Phase buttons)
+ * - Left: Line-numbered syntax-highlighted .slay Editor + Slay Status Banner
+ * - Right: 4 Phase Inspector Tabs (1. Lexical Analysis, 2. LL(1) Syntax Trace &amp; Grammar,
+ *   3. Symbol Table, 4. Intermediate Code (TAC) split Readable + Quadruples)
+ * - Bottom: Dual Console (Diagnostics &amp; Error Recovery Table + Interactive cmd-style Output Console)
  */
-public class CompilerGUI extends JFrame {
+public final class MainFrame extends JFrame {
 
     // ---- Dark IDE Color Palette ----
     private static final Color BG_WINDOW     = new Color(0x0F, 0x17, 0x2A);
@@ -100,92 +130,100 @@ public class CompilerGUI extends JFrame {
 
     // ---- Preset Names & Source Programs ----
     private static final String[] PRESET_NAMES = {
-        "1. Case Study (Sec 6.1): maxOf, Swap & main_character Loop",
-        "2. Example 4 (Sec 5.3): Numeric Input & Addition (tea_time + to_vibe)",
-        "3. Example 2 & 3 (Sec 5.3): Recursion (fact) & Short-Circuit era Loop",
-        "4. Invalid Lexical Icks (=, @, unterminated string, 3.)",
-        "5. Invalid Syntax & Recovery (a < b < c, missing nfs, swap in expr, to_vibe)"
+            "1. Case Study (Sec 7.4): maxOf, Swap & main_character Loop",
+            "2. Prompted Input & Multi-Item spill (Appendix E.2)",
+            "3. Numeric Input & Addition (tea_time + to_vibe)",
+            "4. Recursion (fact) & Short-Circuit era Loop",
+            "5. Invalid Lexical Icks (=, @, unterminated string, 3.)",
+            "6. Invalid Syntax & Semantic Recovery Showcase"
     };
 
     private static final String[] PRESET_CODES = {
-        // Preset 1
-        "## Case Study (Section 6.1): maxOf, Swap & main_character Loop\n"
-        + "bestie maxOf <: vibe a ~ vibe b :> -> vibe <<\n"
-        + "    clock :: a >= b :: <<\n"
-        + "        periodt a nfs\n"
-        + "    >> plot_twist <<\n"
-        + "        periodt b nfs\n"
-        + "    >>\n"
-        + ">>\n\n"
-        + "vibe x <~ 12 nfs\n"
-        + "vibe y <~ 25 nfs\n"
-        + "vibe m <~ maxOf <: x ~ y :> nfs\n"
-        + "spill :: m :: nfs\n\n"
-        + "x <=> y nfs\n"
-        + "spill :: x :: nfs\n\n"
-        + "main_character :: vibe i <~ 0 ~ i < 3 ~ i <~ i + 1 :: <<\n"
-        + "    spill :: i :: nfs\n"
-        + ">>\n",
+            // Preset 1
+            "## Case Study (Section 7.4): maxOf, Swap & main_character Loop\n"
+                    + "bestie maxOf <: vibe x ~ vibe y :> -> vibe <<\n"
+                    + "    clock :: x > y :: <<\n"
+                    + "        periodt x nfs\n"
+                    + "    >> plot_twist <<\n"
+                    + "        periodt y nfs\n"
+                    + "    >>\n"
+                    + ">>\n\n"
+                    + "vibe a <~ 3 nfs\n"
+                    + "vibe b <~ 7 nfs\n"
+                    + "clock :: a < b :: << a <=> b nfs >>\n"
+                    + "vibe total <~ 0 nfs\n"
+                    + "main_character :: vibe i <~ 1 ~ i <= 3 ~ i <~ i + 1 :: <<\n"
+                    + "    total <~ total + maxOf <: a ~ i * 2 :> nfs\n"
+                    + ">>\n"
+                    + "spill :: total :: nfs\n",
 
-        // Preset 2
-        "## Example 4 (Section 5.3): Numeric Input & Addition (tea_time + to_vibe)\n"
-        + "spill :: \"Enter first number:\" :: nfs\n"
-        + "tea raw1 <~ tea_time <: :> nfs\n"
-        + "spill :: \"Enter second number:\" :: nfs\n"
-        + "tea raw2 <~ tea_time <: :> nfs\n\n"
-        + "vibe num1 <~ to_vibe <: raw1 :> nfs\n"
-        + "vibe num2 <~ to_vibe <: raw2 :> nfs\n"
-        + "vibe sum <~ num1 + num2 nfs\n"
-        + "decimal avg <~ sum / 2.0 nfs\n\n"
-        + "spill :: sum :: nfs\n"
-        + "spill :: avg :: nfs\n",
+            // Preset 2
+            "## Appendix E.2: Prompted tea_time Input & Multi-Item spill Output\n"
+                    + "vibe age <~ to_vibe <: tea_time <: \"Enter your age: \" :> :> nfs\n"
+                    + "tea name <~ tea_time <: \"Enter your name: \" :> nfs\n"
+                    + "spill :: \"Bestie \" ~ name ~ \" is \" ~ age ~ \" years old!\" :: nfs\n",
 
-        // Preset 3
-        "## Example 2 & 3 (Section 5.3): Recursion (fact) & Short-Circuit era Loop\n"
-        + "bestie fact <: vibe n :> -> vibe <<\n"
-        + "    clock :: n <= 1 :: <<\n"
-        + "        periodt 1 nfs\n"
-        + "    >>\n"
-        + "    periodt n * fact <: n - 1 :> nfs\n"
-        + ">>\n\n"
-        + "vibe count <~ 5 nfs\n"
-        + "mood active <~ slay nfs\n"
-        + "era :: count > 0 && active :: <<\n"
-        + "    clock :: count == 2 :: <<\n"
-        + "        count <~ count - 1 nfs\n"
-        + "        keep_sliding nfs\n"
-        + "    >>\n"
-        + "    vibe f <~ fact <: count :> nfs\n"
-        + "    spill :: f :: nfs\n"
-        + "    count <~ count - 1 nfs\n"
-        + "    clock :: count == 0 :: <<\n"
-        + "        active <~ flop nfs\n"
-        + "        im_out nfs\n"
-        + "    >>\n"
-        + ">>\n",
+            // Preset 3
+            "## Numeric Input & Addition (tea_time + to_vibe)\n"
+                    + "spill :: \"Enter first number:\" :: nfs\n"
+                    + "tea raw1 <~ tea_time <: :> nfs\n"
+                    + "spill :: \"Enter second number:\" :: nfs\n"
+                    + "tea raw2 <~ tea_time <: :> nfs\n\n"
+                    + "vibe num1 <~ to_vibe <: raw1 :> nfs\n"
+                    + "vibe num2 <~ to_vibe <: raw2 :> nfs\n"
+                    + "vibe sum <~ num1 + num2 nfs\n"
+                    + "decimal avg <~ sum / 2.0 nfs\n\n"
+                    + "spill :: \"Sum = \" ~ sum ~ \" | Avg = \" ~ avg :: nfs\n",
 
-        // Preset 4
-        "## Invalid Lexical Icks (=, @, unterminated string, 3.)\n"
-        + "vibe score = 100 nfs\n"
-        + "vibe bonus @ 5 nfs\n"
-        + "decimal ratio <~ 3. nfs\n"
-        + "tea msg <~ \"slay all day\n"
-        + "spill :: score :: nfs\n",
+            // Preset 4
+            "## Recursion (fact) & Short-Circuit era Loop\n"
+                    + "bestie fact <: vibe n :> -> vibe <<\n"
+                    + "    clock :: n <= 1 :: <<\n"
+                    + "        periodt 1 nfs\n"
+                    + "    >>\n"
+                    + "    periodt n * fact <: n - 1 :> nfs\n"
+                    + ">>\n\n"
+                    + "vibe count <~ 5 nfs\n"
+                    + "mood active <~ slay nfs\n"
+                    + "era :: count > 0 && active :: <<\n"
+                    + "    clock :: count == 2 :: <<\n"
+                    + "        count <~ count - 1 nfs\n"
+                    + "        keep_sliding nfs\n"
+                    + "    >>\n"
+                    + "    vibe f <~ fact <: count :> nfs\n"
+                    + "    spill :: f :: nfs\n"
+                    + "    count <~ count - 1 nfs\n"
+                    + "    clock :: count == 0 :: <<\n"
+                    + "        active <~ flop nfs\n"
+                    + "        im_out nfs\n"
+                    + "    >>\n"
+                    + ">>\n",
 
-        // Preset 5
-        "## Invalid Syntax & Recovery (a < b < c, missing nfs, swap in expr, to_vibe missing :>)\n"
-        + "vibe a <~ 3 nfs\n"
-        + "vibe b <~ 5 nfs\n"
-        + "vibe c <~ 9 nfs\n\n"
-        + "mood chk <~ a < b < c nfs\n"
-        + "vibe x <~ 5\n"
-        + "vibe y <~ 6 nfs\n"
-        + "vibe z <~ a <=> b nfs\n"
-        + "vibe n <~ to_vibe <: \"42\" nfs\n"
-        + "plot_twist <<\n"
-        + "    spill :: x :: nfs\n"
-        + ">>\n"
+            // Preset 5
+            "## Invalid Lexical Icks (=, @, unterminated string, 3.)\n"
+                    + "vibe score = 100 nfs\n"
+                    + "vibe bonus @ 5 nfs\n"
+                    + "decimal ratio <~ 3. nfs\n"
+                    + "tea msg <~ \"slay all day\n"
+                    + "spill :: score :: nfs\n",
+
+            // Preset 6
+            "## Invalid Syntax & Semantic Recovery Showcase\n"
+                    + "vibe a <~ 3 nfs\n"
+                    + "vibe b <~ 5 nfs\n"
+                    + "vibe c <~ 9 nfs\n\n"
+                    + "mood chk <~ a < b < c nfs\n"
+                    + "vibe age nfs\n"
+                    + "age <~ \"Faryal\" nfs\n"
+                    + "vibe z <~ a <=> b nfs\n"
+                    + "vibe n <~ to_vibe <: \"42\" nfs\n"
+                    + "plot_twist <<\n"
+                    + "    spill :: a :: nfs\n"
+                    + ">>\n"
     };
+
+    private final Path workspaceRoot;
+    private Path currentFilePath = null;
 
     // ---- UI Components ----
     private JComboBox<String> presetCombo;
@@ -218,8 +256,10 @@ public class CompilerGUI extends JFrame {
     private volatile int inputPromptStartOffset = -1;
     private boolean programmaticConsoleWrite = false;
 
-    public CompilerGUI() {
+    public MainFrame(Path workspaceRoot) {
         super("SlayLang Compiler IDE — LL(1) Predictive Parser, TAC Generator & Runtime Console");
+        this.workspaceRoot = workspaceRoot.toAbsolutePath().normalize();
+
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1360, 860);
         setMinimumSize(new Dimension(1024, 680));
@@ -230,7 +270,7 @@ public class CompilerGUI extends JFrame {
         add(buildToolbar(), BorderLayout.NORTH);
 
         JSplitPane verticalSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
-        verticalSplit.setResizeWeight(0.68);
+        verticalSplit.setResizeWeight(0.66);
         verticalSplit.setDividerSize(6);
         verticalSplit.setBackground(BG_WINDOW);
         verticalSplit.setBorder(null);
@@ -249,7 +289,6 @@ public class CompilerGUI extends JFrame {
 
         add(verticalSplit, BorderLayout.CENTER);
 
-        // Load Preset 1 by default and compile (without popping input dialogs on startup)
         setEditorText(PRESET_CODES[0]);
         runCompilation(3, false);
     }
@@ -262,8 +301,8 @@ public class CompilerGUI extends JFrame {
                 new EmptyBorder(8, 12, 8, 12)
         ));
 
-        // Row 1: Branding, Preset selector, Primary Compile & Run, Clear
-        JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        // Row 1: Branding, Preset selector, Primary Compile & Run, Open/Save/Clear
+        JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         row1.setOpaque(false);
 
         JLabel title = new JLabel("SlayLang IDE");
@@ -280,10 +319,11 @@ public class CompilerGUI extends JFrame {
         presetCombo.setFont(UI_FONT);
         presetCombo.setBackground(BG_EDITOR);
         presetCombo.setForeground(TEXT_PRIMARY);
-        presetCombo.setPreferredSize(new Dimension(410, 30));
+        presetCombo.setPreferredSize(new Dimension(380, 30));
         presetCombo.addActionListener(e -> {
             int idx = presetCombo.getSelectedIndex();
             if (idx >= 0 && idx < PRESET_CODES.length) {
+                currentFilePath = null;
                 setEditorText(PRESET_CODES[idx]);
                 runCompilation(0, false);
             }
@@ -297,6 +337,14 @@ public class CompilerGUI extends JFrame {
         JButton runAllBtn = createButton("Run All Phases", ACCENT_RUN, Color.WHITE);
         runAllBtn.addActionListener(e -> runCompilation(3, false));
         row1.add(runAllBtn);
+
+        JButton openBtn = createButton("Open .slay", ACCENT_PHASE, TEXT_PRIMARY);
+        openBtn.addActionListener(e -> openSlayFile());
+        row1.add(openBtn);
+
+        JButton saveBtn = createButton("Save .slay", ACCENT_PHASE, TEXT_PRIMARY);
+        saveBtn.addActionListener(e -> saveSlayFile());
+        row1.add(saveBtn);
 
         JButton clearBtn = createButton("Clear", ACCENT_CLEAR, TEXT_PRIMARY);
         clearBtn.addActionListener(e -> clearAll());
@@ -327,7 +375,7 @@ public class CompilerGUI extends JFrame {
         tacBtn.addActionListener(e -> runCompilation(3, false));
         row2.add(tacBtn);
 
-        JLabel legend = new JLabel("   Syntax Colors: [Cyan: DataType]  [Emerald: Delimiter]  [Purple: Keyword]  [Lime: String]  [Orange: Number]");
+        JLabel legend = new JLabel("  Colors: [Cyan: Type] [Emerald: Delimiter] [Purple: Keyword] [Lime: String] [Orange: Number]");
         legend.setFont(new Font("SansSerif", Font.PLAIN, 11));
         legend.setForeground(TEXT_MUTED);
         row2.add(legend);
@@ -349,12 +397,11 @@ public class CompilerGUI extends JFrame {
         codeEditor.setFont(CODE_FONT);
         codeEditor.setBackground(BG_EDITOR);
         codeEditor.setForeground(TEXT_PRIMARY);
-        codeEditor.setCaretColor(new Color(0x38, 0xBD, 0xF8));
+        codeEditor.setCaretColor(HL_DATATYPE);
         codeEditor.setSelectionColor(new Color(0x37, 0x30, 0xA3));
         codeEditor.setSelectedTextColor(Color.WHITE);
         codeEditor.setMargin(new Insets(8, 10, 8, 10));
 
-        // Wrap JTextPane inside a BorderLayout panel to disable line wrapping so line numbers stay aligned
         JPanel noWrapWrapper = new JPanel(new BorderLayout());
         noWrapWrapper.setBackground(BG_EDITOR);
         noWrapWrapper.add(codeEditor, BorderLayout.CENTER);
@@ -365,11 +412,10 @@ public class CompilerGUI extends JFrame {
         scroll.setRowHeaderView(new LineNumberGutter(codeEditor));
         scroll.getVerticalScrollBar().setUnitIncrement(16);
 
-        // Live syntax highlighting listener on document edits
         codeEditor.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent e) { scheduleSyntaxHighlight(); }
             @Override public void removeUpdate(DocumentEvent e) { scheduleSyntaxHighlight(); }
-            @Override public void changedUpdate(DocumentEvent e) { /* ignore style attribute updates */ }
+            @Override public void changedUpdate(DocumentEvent e) { }
         });
 
         panel.add(scroll, BorderLayout.CENTER);
@@ -397,33 +443,95 @@ public class CompilerGUI extends JFrame {
         // Tab 1: Lexical Analysis
         tokenTableModel = createReadOnlyModel(new String[]{"Line", "Col", "Lexeme", "Token Type", "Category"});
         JTable tokenTable = createStyledTable(tokenTableModel);
-        setColWidths(tokenTable, 55, 55, 160, 160, 160);
+        setColWidths(tokenTable, 55, 55, 160, 150, 170);
         tokenCountBadge = createBadgeLabel("0 Tokens");
         phaseTabs.addTab("1. Lexical Analysis", wrapTableTab("Token Stream", tokenCountBadge, tokenTable));
 
-        // Tab 2: Syntax Analysis (LL(1) Trace)
-        traceTableModel = createReadOnlyModel(new String[]{
-                "Step", "Action", "Non-Terminal / Stack", "Lookahead", "Production Applied (1-93)"
-        });
-        JTable traceTable = createStyledTable(traceTableModel);
-        setColWidths(traceTable, 55, 130, 220, 100, 330);
-        traceCountBadge = createBadgeLabel("0 Steps");
-        phaseTabs.addTab("2. LL(1) Syntax Trace", wrapTableTab("Predictive Derivation Trace", traceCountBadge, traceTable));
+        // Tab 2: Syntax Analysis (LL(1) Trace + PDF Grammar / FIRST-FOLLOW / Table)
+        phaseTabs.addTab("2. LL(1) Syntax Trace", buildSyntaxAndGrammarTab());
 
         // Tab 3: Symbol Table
         symbolTableModel = createReadOnlyModel(new String[]{
-                "Identifier", "Type", "Kind", "Scope Level", "Default Value"
+                "Identifier", "Type / Signature", "Kind", "Scope", "Level", "Line"
         });
         JTable symbolTable = createStyledTable(symbolTableModel);
-        setColWidths(symbolTable, 140, 110, 110, 95, 130);
+        setColWidths(symbolTable, 120, 140, 95, 110, 65, 60);
         symbolCountBadge = createBadgeLabel("0 Symbols");
-        phaseTabs.addTab("3. Symbol Table", wrapTableTab("Scoped Symbol Table", symbolCountBadge, symbolTable));
+        phaseTabs.addTab("3. Symbol Table", wrapTableTab("Scoped Symbol Table (Global, Blocks, Loops, Functions)", symbolCountBadge, symbolTable));
 
         // Tab 4: Intermediate Code (TAC)
         phaseTabs.addTab("4. Intermediate Code (TAC)", buildTacTab());
 
         panel.add(phaseTabs, BorderLayout.CENTER);
         return panel;
+    }
+
+    private JPanel buildSyntaxAndGrammarTab() {
+        JPanel container = new JPanel(new BorderLayout());
+        container.setBackground(BG_PANEL);
+
+        traceCountBadge = createBadgeLabel("0 Steps");
+        container.add(createHeaderWithBadge("Predictive LL(1) Derivation Trace & 97-Production Grammar", traceCountBadge), BorderLayout.NORTH);
+
+        JTabbedPane subTabs = new JTabbedPane();
+        subTabs.setFont(UI_FONT_BOLD);
+        subTabs.setBackground(BG_PANEL);
+        subTabs.setForeground(TEXT_PRIMARY);
+
+        traceTableModel = createReadOnlyModel(new String[]{
+                "Step", "Action", "Stack Snapshot", "Lookahead", "Production (1-97)"
+        });
+        JTable traceTable = createStyledTable(traceTableModel);
+        setColWidths(traceTable, 55, 150, 210, 115, 290);
+        JScrollPane traceScroll = new JScrollPane(traceTable);
+        traceScroll.getViewport().setBackground(BG_EDITOR);
+        traceScroll.setBorder(BorderFactory.createLineBorder(BORDER_SUBTLE));
+        subTabs.addTab("LL(1) Trace", traceScroll);
+
+        DefaultTableModel gramModel = createReadOnlyModel(new String[]{"#", "LHS", "RHS"});
+        for (Production p : SlayGrammar.get().productions()) {
+            gramModel.addRow(new Object[]{p.number(), p.lhs().symbolText(), p.rhsText()});
+        }
+        JTable gramTable = createStyledTable(gramModel);
+        setColWidths(gramTable, 45, 150, 500);
+        JScrollPane gramScroll = new JScrollPane(gramTable);
+        gramScroll.getViewport().setBackground(BG_EDITOR);
+        gramScroll.setBorder(BorderFactory.createLineBorder(BORDER_SUBTLE));
+        subTabs.addTab("97 Productions", gramScroll);
+
+        FirstFollowCalculator ff = LL1TableBuilder.get().firstFollow();
+        DefaultTableModel ffModel = createReadOnlyModel(new String[]{"NonTerminal", "Nullable", "FIRST", "FOLLOW"});
+        for (NonTerminal nt : NonTerminal.values()) {
+            ffModel.addRow(new Object[]{
+                    nt.symbolText(),
+                    ff.isNullable(nt) ? "yes" : "no",
+                    ff.firstOf(nt).stream().map(TokenType::representation).sorted().collect(Collectors.joining(" ")),
+                    ff.followOf(nt).stream().map(TokenType::representation).sorted().collect(Collectors.joining(" "))
+            });
+        }
+        JTable ffTable = createStyledTable(ffModel);
+        setColWidths(ffTable, 140, 70, 250, 250);
+        JScrollPane ffScroll = new JScrollPane(ffTable);
+        ffScroll.getViewport().setBackground(BG_EDITOR);
+        ffScroll.setBorder(BorderFactory.createLineBorder(BORDER_SUBTLE));
+        subTabs.addTab("FIRST & FOLLOW", ffScroll);
+
+        DefaultTableModel mModel = createReadOnlyModel(new String[]{"NonTerminal", "Lookahead", "Production"});
+        for (NonTerminal nt : NonTerminal.values()) {
+            Map<TokenType, Production> row = LL1TableBuilder.get().table().get(nt);
+            for (Map.Entry<TokenType, Production> entry : row.entrySet()) {
+                mModel.addRow(new Object[]{nt.symbolText(), entry.getKey().representation(), entry.getValue().toString()});
+            }
+        }
+        JTable mTable = createStyledTable(mModel);
+        setColWidths(mTable, 150, 100, 450);
+        JScrollPane mScroll = new JScrollPane(mTable);
+        mScroll.getViewport().setBackground(BG_EDITOR);
+        mScroll.setBorder(BorderFactory.createLineBorder(BORDER_SUBTLE));
+        subTabs.addTab("LL(1) Table", mScroll);
+
+        container.add(subTabs, BorderLayout.CENTER);
+        return container;
     }
 
     private JPanel buildTacTab() {
@@ -482,17 +590,16 @@ public class CompilerGUI extends JFrame {
                 BorderLayout.NORTH);
 
         diagTableModel = createReadOnlyModel(new String[]{
-                "Stage", "Location", "Gen-Z Diagnostic Message", "Recovery Strategy Applied"
+                "Phase", "Location", "Error / Warning Message", "Recovery Action"
         });
         diagTable = createStyledTable(diagTableModel);
-        setColWidths(diagTable, 80, 70, 420, 230);
-
+        setColWidths(diagTable, 95, 70, 340, 260);
         diagTable.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
                 int row = diagTable.getSelectedRow();
                 if (row >= 0) {
-                    jumpEditorToLocation(String.valueOf(diagTableModel.getValueAt(row, 1)));
+                    jumpEditorToLocation(diagTableModel.getValueAt(row, 1).toString());
                 }
             }
         });
@@ -502,7 +609,7 @@ public class CompilerGUI extends JFrame {
         diagScroll.getViewport().setBackground(BG_EDITOR);
         diagPanel.add(diagScroll, BorderLayout.CENTER);
 
-        // Right: Program Output Console
+        // Right: Interactive Console (spill & inline tea_time)
         JPanel outputPanel = new JPanel(new BorderLayout());
         outputPanel.setBackground(BG_WINDOW);
         outputBadge = createBadgeLabel("Ready");
@@ -514,7 +621,7 @@ public class CompilerGUI extends JFrame {
         outputConsoleArea.setFont(CODE_FONT);
         outputConsoleArea.setBackground(BG_EDITOR);
         outputConsoleArea.setForeground(new Color(0xE2, 0xE8, 0xF0));
-        outputConsoleArea.setCaretColor(new Color(0x38, 0xBD, 0xF8));
+        outputConsoleArea.setCaretColor(HL_DATATYPE);
         outputConsoleArea.setSelectionColor(new Color(0x37, 0x30, 0xA3));
         outputConsoleArea.setMargin(new Insets(8, 10, 8, 10));
         installInlineConsoleTerminal();
@@ -526,7 +633,7 @@ public class CompilerGUI extends JFrame {
         outputPanel.add(outputScroll, BorderLayout.CENTER);
 
         JSplitPane bottomSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, diagPanel, outputPanel);
-        bottomSplit.setResizeWeight(0.60);
+        bottomSplit.setResizeWeight(0.58);
         bottomSplit.setDividerSize(6);
         bottomSplit.setBorder(null);
         bottomSplit.setBackground(BG_WINDOW);
@@ -573,172 +680,40 @@ public class CompilerGUI extends JFrame {
             SimpleAttributeSet numAttr  = makeStyle(HL_NUMBER, false, false);
             SimpleAttributeSet comAttr  = makeStyle(HL_COMMENT, false, true);
 
-            int n = text.length();
-            int i = 0;
-            while (i < n) {
-                char c = text.charAt(i);
+            // Comments '##' to EOL
+            int idx = 0;
+            while (idx < text.length()) {
+                int hash = text.indexOf("##", idx);
+                if (hash < 0) break;
+                int eol = text.indexOf('\n', hash);
+                int end = eol < 0 ? text.length() : eol;
+                doc.setCharacterAttributes(hash, end - hash, comAttr, true);
+                idx = end;
+            }
 
-                // Whitespace
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                    i++;
-                    continue;
-                }
-
-                // Comment: ## to end of line
-                if (c == '#' && i + 1 < n && text.charAt(i + 1) == '#') {
-                    int start = i;
-                    while (i < n && text.charAt(i) != '\n') i++;
-                    doc.setCharacterAttributes(start, i - start, comAttr, true);
-                    continue;
-                }
-
-                // String literal
-                if (c == '"') {
-                    int start = i++;
-                    while (i < n && text.charAt(i) != '\n' && text.charAt(i) != '\r') {
-                        if (text.charAt(i) == '\\' && i + 1 < n) {
-                            i += 2;
-                            continue;
-                        }
-                        if (text.charAt(i) == '"') {
-                            i++;
-                            break;
-                        }
-                        i++;
-                    }
-                    doc.setCharacterAttributes(start, i - start, strAttr, true);
-                    continue;
-                }
-
-                // Numbers
-                if (c >= '0' && c <= '9') {
-                    int start = i;
-                    while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
-                    if (i < n && text.charAt(i) == '.') {
-                        i++;
-                        while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
-                    }
-                    doc.setCharacterAttributes(start, i - start, numAttr, true);
-                    continue;
-                }
-
-                // Identifiers and Reserved Words
-                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
-                    int start = i++;
-                    while (i < n) {
-                        char ch = text.charAt(i);
-                        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                                || (ch >= '0' && ch <= '9') || ch == '_') {
-                            i++;
-                        } else {
-                            break;
-                        }
-                    }
-                    String word = text.substring(start, i);
-                    SimpleAttributeSet attr = classifyWordStyle(word, dtAttr, kwAttr, litAttr, baseAttr);
-                    doc.setCharacterAttributes(start, i - start, attr, true);
-                    continue;
-                }
-
-                // Multi-char delimiters and operators
-                if (c == '<') {
-                    if (i + 2 < n && text.charAt(i + 1) == '=' && text.charAt(i + 2) == '>') {
-                        doc.setCharacterAttributes(i, 3, delAttr, true); // <=>
-                        i += 3;
-                    } else if (i + 1 < n && (text.charAt(i + 1) == '<' || text.charAt(i + 1) == '~'
-                            || text.charAt(i + 1) == ':')) {
-                        doc.setCharacterAttributes(i, 2, delAttr, true); // <<, <~, <:
-                        i += 2;
-                    } else if (i + 1 < n && text.charAt(i + 1) == '=') {
-                        doc.setCharacterAttributes(i, 2, opAttr, true); // <=
-                        i += 2;
-                    } else {
-                        doc.setCharacterAttributes(i, 1, opAttr, true); // <
-                        i++;
-                    }
-                    continue;
-                }
-                if (c == '>') {
-                    if (i + 1 < n && text.charAt(i + 1) == '>') {
-                        doc.setCharacterAttributes(i, 2, delAttr, true); // >>
-                        i += 2;
-                    } else if (i + 1 < n && text.charAt(i + 1) == '=') {
-                        doc.setCharacterAttributes(i, 2, opAttr, true); // >=
-                        i += 2;
-                    } else {
-                        doc.setCharacterAttributes(i, 1, opAttr, true); // >
-                        i++;
-                    }
-                    continue;
-                }
-                if (c == ':' && i + 1 < n && (text.charAt(i + 1) == ':' || text.charAt(i + 1) == '>')) {
-                    doc.setCharacterAttributes(i, 2, delAttr, true); // ::, :>
-                    i += 2;
-                    continue;
-                }
-                if (c == '-' && i + 1 < n && text.charAt(i + 1) == '>') {
-                    doc.setCharacterAttributes(i, 2, delAttr, true); // ->
-                    i += 2;
-                    continue;
-                }
-                if (c == '[' || c == ']' || c == '~') {
-                    doc.setCharacterAttributes(i, 1, delAttr, true);
-                    i++;
-                    continue;
-                }
-                if ((c == '=' && i + 1 < n && text.charAt(i + 1) == '=')
-                        || (c == '!' && i + 1 < n && text.charAt(i + 1) == '=')
-                        || (c == '&' && i + 1 < n && text.charAt(i + 1) == '&')
-                        || (c == '|' && i + 1 < n && text.charAt(i + 1) == '|')) {
-                    doc.setCharacterAttributes(i, 2, opAttr, true);
-                    i += 2;
-                    continue;
-                }
-                if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '!') {
-                    doc.setCharacterAttributes(i, 1, opAttr, true);
-                    i++;
-                    continue;
-                }
-
-                i++;
+            // Real Lexer token highlighting
+            DiagnosticCollector silent = new DiagnosticCollector();
+            List<Token> tokens = new Lexer(text, silent).tokenize();
+            for (Token t : tokens) {
+                if (t.type() == TokenType.EOF) continue;
+                int len = Math.min(t.endOffset() - t.startOffset(), text.length() - t.startOffset());
+                if (len <= 0) continue;
+                SimpleAttributeSet style = switch (t.type()) {
+                    case VIBE, TEA, DECIMAL, MOOD -> dtAttr;
+                    case BESTIE, CLOCK, PLOT_TWIST, ERA, MAIN_CHARACTER, PERIODT, IM_OUT, KEEP_SLIDING,
+                         SPILL, TEA_TIME, TO_VIBE, TO_DECIMAL -> kwAttr;
+                    case SLAY, FLOP, GHOSTED -> litAttr;
+                    case BLKO, BLKC, COND, ARGO, ARGC, ASSIGN, SWAP, ARROW, SEP, LBR, RBR, NFS -> delAttr;
+                    case LT, GT, LE, GE, EQ, NE, AND, OR, NOT, PLUS, MINUS, STAR, SLASH, PCT -> opAttr;
+                    case STR_LIT -> strAttr;
+                    case INT_LIT, DEC_LIT -> numAttr;
+                    default -> baseAttr;
+                };
+                doc.setCharacterAttributes(t.startOffset(), len, style, true);
             }
         } catch (BadLocationException ignored) {
         } finally {
             isHighlighting = false;
-        }
-    }
-
-    private SimpleAttributeSet classifyWordStyle(String word,
-                                                 SimpleAttributeSet dtAttr,
-                                                 SimpleAttributeSet kwAttr,
-                                                 SimpleAttributeSet litAttr,
-                                                 SimpleAttributeSet baseAttr) {
-        switch (word) {
-            case "vibe":
-            case "tea":
-            case "decimal":
-            case "mood":
-                return dtAttr;
-            case "slay":
-            case "flop":
-            case "ghosted":
-                return litAttr;
-            case "spill":
-            case "tea_time":
-            case "to_vibe":
-            case "to_decimal":
-            case "clock":
-            case "plot_twist":
-            case "era":
-            case "main_character":
-            case "im_out":
-            case "keep_sliding":
-            case "periodt":
-            case "bestie":
-            case "nfs":
-                return kwAttr;
-            default:
-                return baseAttr;
         }
     }
 
@@ -755,9 +730,9 @@ public class CompilerGUI extends JFrame {
     private void runLexicalOnly() {
         cancelRunningVm();
         String source = codeEditor.getText();
-        Lexer lexer = new Lexer(source);
-        List<Token> tokens = lexer.tokenize();
-        List<Lexer.LexicalError> lexErrors = lexer.getErrors();
+        DiagnosticCollector diags = new DiagnosticCollector();
+        List<Token> tokens = new Lexer(source, diags).tokenize();
+        List<Diagnostic> lexDiags = diags.all();
 
         populateTokens(tokens);
         traceTableModel.setRowCount(0);
@@ -768,23 +743,14 @@ public class CompilerGUI extends JFrame {
         readableTacArea.setText("// Run All Phases or Compile & Run to generate TAC.");
         tacBadge.setText("Pending");
 
-        diagTableModel.setRowCount(0);
-        for (Lexer.LexicalError err : lexErrors) {
-            diagTableModel.addRow(new Object[]{
-                    "Lexical",
-                    err.getLine() + ":" + err.getColumn(),
-                    err.getMessage(),
-                    err.getRecoveryStrategy()
-            });
-        }
-        diagBadge.setText(lexErrors.size() + (lexErrors.size() == 1 ? " Issue" : " Issues"));
+        populateDiagnostics(lexDiags);
 
-        if (lexErrors.isEmpty()) {
+        if (!diags.hasErrors() && lexDiags.isEmpty()) {
             setBannerState(BANNER_OK_BG, BANNER_OK_BORDER, BANNER_OK_FG,
                     "  [SLAY] Lexical Scan Clean! " + tokens.size() + " tokens ready for LL(1) parsing.");
         } else {
             setBannerState(BANNER_ERR_BG, BANNER_ERR_BORDER, BANNER_ERR_FG,
-                    "  [FLOP] Lexical Icks Found (" + lexErrors.size() + ") — Check Diagnostics Console!");
+                    "  [FLOP] Lexical Icks Found (" + lexDiags.size() + ") — Check Diagnostics Console!");
         }
 
         phaseTabs.setSelectedIndex(0);
@@ -794,41 +760,32 @@ public class CompilerGUI extends JFrame {
         cancelRunningVm();
         String source = codeEditor.getText();
 
-        // Phase 1: Lexical Analysis
-        Lexer lexer = new Lexer(source);
-        List<Token> tokens = lexer.tokenize();
-        List<Lexer.LexicalError> lexErrors = lexer.getErrors();
-        populateTokens(tokens);
+        CompilerService.CompilationResult result = CompilerService.compile(source);
+        populateTokens(result.tokens());
+        populateTrace(result.trace());
+        populateSymbolTable(result.symbols());
+        populateDiagnostics(result.diagnostics());
 
-        // Phase 2-4: LL(1) Syntax Analysis, Recovery, Symbol Table & L-Attributed TAC
-        ParserAndCodeGen compiler = new ParserAndCodeGen(tokens, lexer.hasErrors());
-        compiler.parse();
-
-        populateTrace(compiler.getTrace());
-        populateSymbolTable(compiler.getSymbolTable().getAllEntries());
-        populateDiagnostics(lexErrors, compiler.getSyntaxErrors(), compiler.getSemanticErrors());
-
-        boolean hasErrors = compiler.hasErrors();
-        if (hasErrors) {
+        if (result.hasErrors()) {
             quadTableModel.setRowCount(0);
             readableTacArea.setForeground(BANNER_ERR_FG);
             readableTacArea.setText(
                     "// [FLOP ERA] Intermediate Code Generation Disabled!\n"
-                    + "// Fix all lexical, syntax, and semantic errors in the Diagnostics Console\n"
-                    + "// so SlayLang can emit verified Three-Address Code."
+                            + "// Fix all lexical, syntax, and semantic errors in the Diagnostics Console\n"
+                            + "// so SlayLang can emit verified Three-Address Code."
             );
             tacBadge.setText("Disabled (Errors)");
-            int totalErrs = lexErrors.size() + compiler.getSyntaxErrors().size() + compiler.getSemanticErrors().size();
+            long totalErrs = result.errorCount();
             setBannerState(BANNER_ERR_BG, BANNER_ERR_BORDER, BANNER_ERR_FG,
                     "  [FLOP ERA] Errors Detected (" + totalErrs + ") — Code Generation & Execution Ghosted");
 
             outputConsoleArea.setForeground(BANNER_ERR_FG);
-            consoleSetText("[Execution Blocked] Fix the " + totalErrs
+            consoleSetText("[FLOP ERA — Execution Blocked] Fix the " + totalErrs
                     + " error(s) in the Diagnostics Console before running.\n");
             outputBadge.setText("Blocked");
         } else {
-            List<TACInstruction> tac = compiler.getTacInstructions();
-            populateTac(tac);
+            List<Quadruple> tac = result.tac();
+            populateTac(tac, result.formattedTac());
             setBannerState(BANNER_OK_BG, BANNER_OK_BORDER, BANNER_OK_FG,
                     "  [SLAY] Compilation Ate & Left No Crumbs — TAC Generated ("
                             + tac.size() + " quadruples)");
@@ -837,7 +794,7 @@ public class CompilerGUI extends JFrame {
                 executeProgramInConsole(tac);
             } else {
                 outputConsoleArea.setForeground(TEXT_MUTED);
-                consoleSetText("// Compilation succeeded (" + tac.size()
+                consoleSetText("// [SLAY] Compilation succeeded (" + tac.size()
                         + " TAC quadruples).\n// Click 'Compile & Run Program' above to execute and view spill output.\n");
                 outputBadge.setText("Ready to Run");
             }
@@ -847,6 +804,8 @@ public class CompilerGUI extends JFrame {
             phaseTabs.setSelectedIndex(targetTabIndex);
         }
     }
+
+    // ---- Inline cmd-style Terminal Console ----
 
     private void installInlineConsoleTerminal() {
         AbstractDocument doc = (AbstractDocument) outputConsoleArea.getDocument();
@@ -992,41 +951,73 @@ public class CompilerGUI extends JFrame {
         outputConsoleArea.setEditable(false);
     }
 
-    private void executeProgramInConsole(List<TACInstruction> tac) {
+    private void executeProgramInConsole(List<Quadruple> tac) {
         final int myRunId = vmRunSequence.incrementAndGet();
         outputConsoleArea.setForeground(new Color(0x86, 0xEF, 0xAC));
-        consoleSetText("Running SlayLang program...\n----------------------------------------\n");
+        consoleSetText(">>> SLAY! Compilation Ate & Left No Crumbs (0 errors, "
+                + tac.size() + " TAC instructions). Running...\n----------------------------------------\n");
         outputBadge.setText("Running");
 
         Thread vmThread = new Thread(() -> {
             try {
-                ParserAndCodeGen.executeTac(
-                        tac,
-                        () -> {
-                            BlockingQueue<String> q = new ArrayBlockingQueue<>(1);
-                            SwingUtilities.invokeLater(() -> {
-                                if (vmRunSequence.get() != myRunId) return;
-                                activeInputQueue = q;
+                TacInterpreter vm = new TacInterpreter(tac);
+                InputProvider inputProvider = () -> {
+                    if (vmRunSequence.get() != myRunId || Thread.currentThread().isInterrupted()) {
+                        return "";
+                    }
+                    BlockingQueue<String> q = new ArrayBlockingQueue<>(1);
+                    SwingUtilities.invokeLater(() -> {
+                        if (vmRunSequence.get() != myRunId) return;
+                        activeInputQueue = q;
+                        // Show clean prompt marker only if line is currently empty at cursor
+                        try {
+                            int docLen = outputConsoleArea.getDocument().getLength();
+                            Element root = outputConsoleArea.getDocument().getDefaultRootElement();
+                            Element lastLine = root.getElement(root.getElementCount() - 1);
+                            if (lastLine.getStartOffset() == docLen) {
                                 consoleAppend("tea_time > ");
-                                inputPromptStartOffset = outputConsoleArea.getDocument().getLength();
-                                outputConsoleArea.setEditable(true);
-                                outputConsoleArea.setCaretPosition(inputPromptStartOffset);
-                                outputConsoleArea.getCaret().setVisible(true);
-                                outputConsoleArea.requestFocusInWindow();
-                                outputBadge.setText("Waiting Input");
-                            });
-                            try {
-                                return q.take();
-                            } catch (InterruptedException ex) {
-                                Thread.currentThread().interrupt();
-                                throw new RuntimeException("Execution cancelled");
                             }
-                        },
-                        line -> SwingUtilities.invokeLater(() -> {
+                        } catch (Exception ignored) {
+                        }
+                        inputPromptStartOffset = outputConsoleArea.getDocument().getLength();
+                        outputConsoleArea.setEditable(true);
+                        outputConsoleArea.requestFocusInWindow();
+                        outputConsoleArea.setCaretPosition(inputPromptStartOffset);
+                        outputBadge.setText("Waiting Input (Enter)");
+                    });
+                    try {
+                        String val = q.take();
+                        SwingUtilities.invokeLater(() -> {
+                            if (vmRunSequence.get() == myRunId) {
+                                outputBadge.setText("Running");
+                            }
+                        });
+                        return val;
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException("Execution cancelled");
+                    }
+                };
+
+                OutputSink sink = new OutputSink() {
+                    @Override
+                    public void write(String text) {
+                        SwingUtilities.invokeLater(() -> {
                             if (vmRunSequence.get() != myRunId) return;
-                            consoleAppend(line + "\n");
-                        })
-                );
+                            consoleAppend(text);
+                        });
+                    }
+
+                    @Override
+                    public void writeln(String text) {
+                        SwingUtilities.invokeLater(() -> {
+                            if (vmRunSequence.get() != myRunId) return;
+                            consoleAppend(text + "\n");
+                        });
+                    }
+                };
+
+                vm.execute(inputProvider, sink);
 
                 if (Thread.currentThread().isInterrupted() || vmRunSequence.get() != myRunId) {
                     return;
@@ -1049,7 +1040,7 @@ public class CompilerGUI extends JFrame {
                     inputPromptStartOffset = -1;
                     outputConsoleArea.setEditable(false);
                     outputConsoleArea.setForeground(BANNER_ERR_FG);
-                    consoleAppend("\n[Runtime Error] " + ex.getMessage() + "\n");
+                    consoleAppend("\n[FLOP — Runtime Error] " + ex.getMessage() + "\n");
                     outputBadge.setText("Runtime Error");
                 });
             }
@@ -1059,89 +1050,126 @@ public class CompilerGUI extends JFrame {
         vmThread.start();
     }
 
+    // ---- Table Populators ----
+
     private void populateTokens(List<Token> tokens) {
         tokenTableModel.setRowCount(0);
         for (Token t : tokens) {
             tokenTableModel.addRow(new Object[]{
-                    t.getLine(), t.getColumn(), t.getLexeme(), t.getType().name(), t.getCategory()
+                    t.line(), t.column(), t.lexeme(), t.type().name(), t.type().category()
             });
         }
         tokenCountBadge.setText(tokens.size() + " Tokens");
     }
 
-    private void populateTrace(List<ParserAndCodeGen.ParseTraceEntry> entries) {
+    private void populateTrace(List<ParseTraceStep> entries) {
         traceTableModel.setRowCount(0);
-        for (ParserAndCodeGen.ParseTraceEntry e : entries) {
+        for (ParseTraceStep e : entries) {
             traceTableModel.addRow(new Object[]{
-                    e.getStep(), e.getAction(), e.getStackSnapshot(), e.getLookahead(), e.getProduction()
+                    e.stepNumber(),
+                    e.action(),
+                    e.stackContents(),
+                    e.lookahead(),
+                    e.productionNumber() > 0 ? "#" + e.productionNumber() + ": " + e.nonTerminal() : e.action()
             });
         }
         traceCountBadge.setText(entries.size() + " Steps");
     }
 
-    private void populateSymbolTable(List<SymbolTable.SymbolEntry> entries) {
+    private void populateSymbolTable(List<SymbolEntry> entries) {
         symbolTableModel.setRowCount(0);
-        for (SymbolTable.SymbolEntry s : entries) {
+        for (SymbolEntry s : entries) {
             symbolTableModel.addRow(new Object[]{
-                    s.getIdentifier(), s.getType(), s.getKind(), s.getScopeLevel(), s.getDefaultValue()
+                    s.name(), s.signatureText(), s.kind().label(), s.scopeName(), s.scopeLevel(), s.declLine()
             });
         }
         symbolCountBadge.setText(entries.size() + " Symbols");
     }
 
-    private void populateTac(List<TACInstruction> instructions) {
+    private void populateTac(List<Quadruple> instructions, String formattedListing) {
         quadTableModel.setRowCount(0);
-        StringBuilder sb = new StringBuilder();
-        for (TACInstruction ins : instructions) {
+        int idx = 1;
+        for (Quadruple ins : instructions) {
             quadTableModel.addRow(new Object[]{
-                    ins.getIndex(),
-                    ins.getOp(),
-                    ins.getDisplayArg1(),
-                    ins.getDisplayArg2(),
-                    ins.getDisplayResult()
+                    idx++,
+                    ins.op().name(),
+                    ins.arg1() == null ? "" : ins.arg1(),
+                    ins.arg2() == null ? "" : ins.arg2(),
+                    ins.result() == null ? "" : ins.result()
             });
-            sb.append(String.format("%3d | %s%n", ins.getIndex(), ins.toReadableString()));
         }
         readableTacArea.setForeground(new Color(0x86, 0xEF, 0xAC));
-        readableTacArea.setText(sb.length() == 0 ? "// Empty program — no TAC emitted." : sb.toString());
+        readableTacArea.setText(formattedListing.isEmpty() ? "// Empty program — no TAC emitted." : formattedListing);
         readableTacArea.setCaretPosition(0);
         tacBadge.setText(instructions.size() + " Quadruples");
     }
 
-    private void populateDiagnostics(List<Lexer.LexicalError> lexErrors,
-                                     List<ParserAndCodeGen.SyntaxError> synErrors,
-                                     List<ParserAndCodeGen.SemanticError> semErrors) {
+    private void populateDiagnostics(List<Diagnostic> diagnostics) {
         diagTableModel.setRowCount(0);
-        for (Lexer.LexicalError le : lexErrors) {
+        for (Diagnostic d : diagnostics) {
+            String phaseLabel = switch (d.kind()) {
+                case LEXICAL -> d.isWarning() ? "Lexical (Warn)" : "Lexical";
+                case SYNTAX -> "Syntactic";
+                case SEMANTIC -> "Semantic";
+                case RUNTIME -> "Runtime";
+            };
+            String recovery = d.recoveryAction().isEmpty()
+                    ? (d.isWarning() ? "Recovered cleanly" : "Propagated ERR / halted codegen")
+                    : d.recoveryAction();
             diagTableModel.addRow(new Object[]{
-                    "Lexical",
-                    le.getLine() + ":" + le.getColumn(),
-                    le.getMessage(),
-                    le.getRecoveryStrategy()
+                    phaseLabel,
+                    d.line() + ":" + d.column(),
+                    d.message(),
+                    recovery
             });
         }
-        for (ParserAndCodeGen.SyntaxError se : synErrors) {
-            diagTableModel.addRow(new Object[]{
-                    "Syntactic",
-                    se.getLine() + ":" + se.getColumn(),
-                    se.getMessage(),
-                    se.getRecoveryStrategy()
-            });
-        }
-        for (ParserAndCodeGen.SemanticError sme : semErrors) {
-            diagTableModel.addRow(new Object[]{
-                    "Semantic",
-                    sme.getLine() + ":" + sme.getColumn(),
-                    sme.getMessage(),
-                    sme.getRecoveryStrategy()
-            });
-        }
-        int total = lexErrors.size() + synErrors.size() + semErrors.size();
+        int total = diagnostics.size();
         diagBadge.setText(total == 0 ? "0 Issues — Clean Vibe" : total + (total == 1 ? " Issue" : " Issues"));
+    }
+
+    // ---- File & Utility Actions ----
+
+    private void openSlayFile() {
+        JFileChooser fc = new JFileChooser(workspaceRoot.toFile());
+        fc.setFileFilter(new FileNameExtensionFilter("SlayLang Source (*.slay)", "slay"));
+        if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            try {
+                currentFilePath = fc.getSelectedFile().toPath().toAbsolutePath().normalize();
+                String content = Files.readString(currentFilePath, StandardCharsets.UTF_8);
+                setEditorText(content);
+                runCompilation(0, false);
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(this, "Could not open file: " + ex.getMessage(), "Open Error", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+    }
+
+    private void saveSlayFile() {
+        Path dest = currentFilePath;
+        if (dest == null) {
+            JFileChooser fc = new JFileChooser(workspaceRoot.toFile());
+            fc.setFileFilter(new FileNameExtensionFilter("SlayLang Source (*.slay)", "slay"));
+            if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+                return;
+            }
+            dest = fc.getSelectedFile().toPath();
+            if (!dest.getFileName().toString().endsWith(".slay")) {
+                dest = dest.resolveSibling(dest.getFileName() + ".slay");
+            }
+        }
+        try {
+            Files.writeString(dest, codeEditor.getText(), StandardCharsets.UTF_8);
+            currentFilePath = dest.toAbsolutePath().normalize();
+            setBannerState(BANNER_OK_BG, BANNER_OK_BORDER, BANNER_OK_FG,
+                    "  [SLAY] Saved file: " + currentFilePath.getFileName());
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, "Save failed: " + ex.getMessage(), "Save Error", JOptionPane.ERROR_MESSAGE);
+        }
     }
 
     private void clearAll() {
         cancelRunningVm();
+        currentFilePath = null;
         setEditorText("");
         tokenTableModel.setRowCount(0);
         traceTableModel.setRowCount(0);
@@ -1203,7 +1231,7 @@ public class CompilerGUI extends JFrame {
         left.setForeground(TEXT_PRIMARY);
         JLabel right = new JLabel(subtitle);
         right.setFont(UI_FONT);
-        right.setForeground(new Color(0x34, 0xD3, 0x99));
+        right.setForeground(HL_DELIMITER);
         p.add(left, BorderLayout.WEST);
         p.add(right, BorderLayout.EAST);
         return p;
@@ -1256,32 +1284,38 @@ public class CompilerGUI extends JFrame {
 
     private JTable createStyledTable(DefaultTableModel model) {
         JTable table = new JTable(model);
+        table.setFont(new Font("Monospaced", Font.PLAIN, 12));
+        table.setRowHeight(24);
         table.setBackground(BG_EDITOR);
         table.setForeground(TEXT_PRIMARY);
         table.setGridColor(BORDER_SUBTLE);
-        table.setRowHeight(24);
-        table.setFont(new Font("Monospaced", Font.PLAIN, 12));
-        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setSelectionBackground(new Color(0x31, 0x2E, 0x81));
         table.setSelectionForeground(Color.WHITE);
-        table.setFillsViewportHeight(true);
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
 
-        JTableHeader header = table.getTableHeader();
-        header.setBackground(BG_PANEL);
-        header.setForeground(TEXT_PRIMARY);
-        header.setFont(UI_FONT_BOLD);
-        header.setReorderingAllowed(false);
+        JTableHeader hdr = table.getTableHeader();
+        hdr.setFont(UI_FONT_BOLD);
+        hdr.setBackground(BG_PANEL);
+        hdr.setForeground(TEXT_PRIMARY);
+        hdr.setReorderingAllowed(false);
 
         table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override
-            public Component getTableCellRendererComponent(JTable tbl, Object val, boolean isSelected,
+            public Component getTableCellRendererComponent(JTable tbl, Object val, boolean isSel,
                                                            boolean hasFocus, int row, int col) {
-                Component c = super.getTableCellRendererComponent(tbl, val, isSelected, hasFocus, row, col);
-                if (!isSelected) {
+                Component c = super.getTableCellRendererComponent(tbl, val, isSel, hasFocus, row, col);
+                if (!isSel) {
                     c.setBackground(row % 2 == 0 ? BG_EDITOR : BG_ROW_ALT);
-                    c.setForeground(TEXT_PRIMARY);
+                    String str = val == null ? "" : val.toString();
+                    if ("Lexical".equals(str) || "Syntactic".equals(str) || "Semantic".equals(str) || "Runtime".equals(str)) {
+                        c.setForeground(BANNER_ERR_FG);
+                    } else if ("Lexical (Warn)".equals(str)) {
+                        c.setForeground(HL_LITERAL_KW);
+                    } else {
+                        c.setForeground(TEXT_PRIMARY);
+                    }
                 }
-                setBorder(new EmptyBorder(0, 8, 0, 8));
                 return c;
             }
         });
@@ -1289,7 +1323,7 @@ public class CompilerGUI extends JFrame {
     }
 
     private void setColWidths(JTable table, int... widths) {
-        for (int i = 0; i < widths.length && i < table.getColumnModel().getColumnCount(); i++) {
+        for (int i = 0; i < widths.length && i < table.getColumnCount(); i++) {
             table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         }
     }
@@ -1297,67 +1331,52 @@ public class CompilerGUI extends JFrame {
     private void setBannerState(Color bg, Color border, Color fg, String text) {
         statusBanner.setBackground(bg);
         statusBanner.setForeground(fg);
+        statusBanner.setBorder(BorderFactory.createMatteBorder(1, 1, 1, 1, border));
         statusBanner.setText(text);
-        statusBanner.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(2, 0, 0, 0, border),
-                new EmptyBorder(4, 10, 4, 10)
-        ));
     }
 
-    /**
-     * Line-number gutter synchronized with the SlayLang JTextPane.
-     */
-    private static class LineNumberGutter extends JPanel implements DocumentListener {
+    private static final class LineNumberGutter extends JPanel implements DocumentListener {
         private final JTextPane editor;
 
         LineNumberGutter(JTextPane editor) {
             this.editor = editor;
             setBackground(BG_GUTTER);
-            setForeground(TEXT_MUTED);
-            setFont(CODE_FONT);
             setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, BORDER_SUBTLE));
             editor.getDocument().addDocumentListener(this);
-            updateWidth();
         }
 
-        private int getLineCount() {
-            return editor.getDocument().getDefaultRootElement().getElementCount();
-        }
-
-        private void updateWidth() {
-            int lines = Math.max(1, getLineCount());
-            int digits = Math.max(2, String.valueOf(lines).length());
-            int width = 18 + digits * 9;
-            setPreferredSize(new Dimension(width, Integer.MAX_VALUE));
-            revalidate();
-            repaint();
+        @Override
+        public Dimension getPreferredSize() {
+            int lines = Math.max(1, editor.getDocument().getDefaultRootElement().getElementCount());
+            int digits = Math.max(3, Integer.toString(lines).length());
+            return new Dimension(digits * 9 + 16, Integer.MAX_VALUE);
         }
 
         @Override
         protected void paintComponent(Graphics g) {
             super.paintComponent(g);
-            FontMetrics fm = g.getFontMetrics(editor.getFont());
-            int lineHeight = fm.getHeight();
-            int ascent = fm.getAscent();
-            Rectangle clip = g.getClipBounds();
-            Insets insets = editor.getMargin();
-
-            int totalLines = getLineCount();
-            int startLine = Math.max(0, (clip.y - insets.top) / lineHeight);
-            int endLine = Math.min(totalLines - 1, (clip.y + clip.height - insets.top) / lineHeight + 1);
-
-            g.setFont(editor.getFont());
+            g.setFont(CODE_FONT);
+            FontMetrics fm = g.getFontMetrics();
             g.setColor(TEXT_MUTED);
-            for (int line = startLine; line <= endLine; line++) {
-                String num = String.valueOf(line + 1);
-                int x = getWidth() - 8 - fm.stringWidth(num);
-                int y = insets.top + line * lineHeight + ascent;
-                g.drawString(num, x, y);
+            Element root = editor.getDocument().getDefaultRootElement();
+            int lines = root.getElementCount();
+            Rectangle clip = g.getClipBounds();
+            for (int i = 0; i < lines; i++) {
+                try {
+                    Rectangle r = editor.modelToView2D(root.getElement(i).getStartOffset()).getBounds();
+                    if (clip != null && (r.y + r.height < clip.y || r.y > clip.y + clip.height)) {
+                        continue;
+                    }
+                    String num = Integer.toString(i + 1);
+                    int x = getPreferredSize().width - fm.stringWidth(num) - 8;
+                    g.drawString(num, x, r.y + fm.getAscent());
+                } catch (Exception ignored) {
+                }
             }
         }
 
-        @Override public void insertUpdate(DocumentEvent e) { updateWidth(); }
-        @Override public void removeUpdate(DocumentEvent e) { updateWidth(); }
-        @Override public void changedUpdate(DocumentEvent e) { /* style change doesn't change line count */ }
+        @Override public void insertUpdate(DocumentEvent e) { SwingUtilities.invokeLater(this::repaint); }
+        @Override public void removeUpdate(DocumentEvent e) { SwingUtilities.invokeLater(this::repaint); }
+        @Override public void changedUpdate(DocumentEvent e) { }
     }
 }
